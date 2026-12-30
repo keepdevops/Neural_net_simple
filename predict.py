@@ -28,6 +28,8 @@ from datetime import datetime
 import json
 import matplotlib.pyplot as plt
 
+from stock_net import load_feature_scaler_csvs
+
 def sigmoid(x):
     """
     Numerically stable sigmoid activation function.
@@ -47,6 +49,11 @@ def sigmoid(x):
     neg[~mask] = np.exp(x[~mask]) / (1 + np.exp(x[~mask]))
     
     return pos + neg
+
+
+def relu(x):
+    """ReLU activation; same as stock_net.relu."""
+    return np.maximum(0, x)
 
 def compute_rsi(prices, period=14):
     """
@@ -125,6 +132,25 @@ def add_technical_indicators(df):
     
     return df_enhanced
 
+def drop_incomplete_feature_rows(df, columns):
+    """
+    Drop rows with NaN or infinite values in the given feature columns.
+
+    Rolling indicators leave leading NaNs that must be removed before inference.
+    """
+    subset = [c for c in columns if c in df.columns]
+    if not subset:
+        raise ValueError(f"None of the requested columns exist in the dataframe: {columns}")
+
+    before = len(df)
+    cleaned = df.replace([np.inf, -np.inf], np.nan).dropna(subset=subset).reset_index(drop=True)
+    dropped = before - len(cleaned)
+    if dropped:
+        print(f"Dropped {dropped} rows with NaN/inf in columns: {subset}")
+    if len(cleaned) == 0:
+        raise ValueError(f"No rows remain after dropping NaN/inf in columns: {subset}")
+    return cleaned
+
 class StockPredictor:
     """
     Neural network predictor for stock prices.
@@ -156,12 +182,10 @@ class StockPredictor:
         # Initialize normalization parameters to None by default
         self.X_min = None
         self.X_max = None
-        self.X_mean = None
-        self.X_std = None
         self.Y_min = None
         self.Y_max = None
-        self.use_standardization = False
         self.has_target_norm = False
+        self.activation = "sigmoid"
         
         # Load all parameters from NPZ file
         weights_file = os.path.join(model_dir, 'stock_model.npz')
@@ -181,6 +205,10 @@ class StockPredictor:
             
             # Print hidden layer size
             print(f"Loaded model with hidden layer size: {self.W1.shape[1]}")
+
+            if "activation" in data:
+                act = data["activation"]
+                self.activation = str(act.item() if hasattr(act, "item") else act).lower()
             
             # Try to load normalization parameters from NPZ first
             npz_has_norm = False
@@ -205,7 +233,6 @@ class StockPredictor:
                             self.Y_min = data['Y_min'] if 'Y_min' in data else None
                             self.Y_max = data['Y_max'] if 'Y_max' in data else None
                             self.has_target_norm = bool(data['has_target_norm']) if 'has_target_norm' in data else False
-                            self.use_standardization = False
                             npz_has_norm = True
                             print("Loaded normalization parameters from NPZ file")
                         else:
@@ -225,33 +252,31 @@ class StockPredictor:
             self.input_size = int(data['input_size'])
             self.hidden_size = int(data['hidden_size'])
         
-        # Load feature info if available
+        # Load feature info if available (also carries activation for older / JSON-only saves)
         feature_info_path = os.path.join(model_dir, 'feature_info.json')
         if os.path.exists(feature_info_path):
             with open(feature_info_path, 'r') as f:
                 feature_info = json.load(f)
                 self.expected_x_features = feature_info['x_features']
                 self.expected_y_feature = feature_info['y_feature']
+                if feature_info.get('activation'):
+                    self.activation = str(feature_info['activation']).lower()
         else:
             self.expected_x_features = ['open', 'high', 'low', 'close', 'vol']
             self.expected_y_feature = 'close'
 
+        print(f"Using activation: {self.activation}")
+
     def _load_normalization_from_csv(self, model_dir):
-        """Load normalization parameters from separate CSV files."""
+        """Load min-max normalization parameters from CSV files (new or legacy names)."""
         try:
-            # Load standardization parameters (mean and std)
-            scaler_mean_file = os.path.join(model_dir, 'scaler_mean.csv')
-            scaler_std_file = os.path.join(model_dir, 'scaler_std.csv')
-            
-            if os.path.exists(scaler_mean_file) and os.path.exists(scaler_std_file):
-                self.X_mean = np.loadtxt(scaler_mean_file)
-                self.X_std = np.loadtxt(scaler_std_file)
-                self.use_standardization = True
-                print(f"Loaded standardization parameters: mean={self.X_mean}, std={self.X_std}")
+            X_min, X_range = load_feature_scaler_csvs(model_dir)
+            if X_min is not None and X_range is not None:
+                self.X_min = X_min
+                self.X_max = X_min + X_range
+                print(f"Loaded feature scaler CSVs: min={self.X_min}, range={X_range}")
             else:
-                # Fallback to min-max normalization if standardization files don't exist
-                self.use_standardization = False
-                print("Standardization files not found, using min-max normalization")
+                print("Feature scaler CSV files not found")
             
             # Load target normalization parameters
             target_min_file = os.path.join(model_dir, 'target_min.csv')
@@ -270,13 +295,16 @@ class StockPredictor:
                 
         except Exception as e:
             print(f"Error loading normalization parameters: {e}")
-            # Set default values to prevent crashes
-            self.X_mean = None
-            self.X_std = None
-            self.use_standardization = False
+            self.X_min = None
+            self.X_max = None
             self.Y_min = None
             self.Y_max = None
             self.has_target_norm = False
+
+    def _activate(self, z):
+        if self.activation == "relu":
+            return relu(z)
+        return sigmoid(z)
 
     def forward(self, X):
         """
@@ -288,11 +316,10 @@ class StockPredictor:
         Returns:
             numpy.ndarray: Predicted values of shape (n_samples, 1)
         """
-        # Forward pass through the network
         z1 = np.dot(X, self.W1) + self.b1
-        a1 = sigmoid(z1)
+        a1 = self._activate(z1)
         z2 = np.dot(a1, self.W2) + self.b2
-        predictions = sigmoid(z2)
+        predictions = self._activate(z2)
         
         return predictions
 
@@ -306,17 +333,11 @@ class StockPredictor:
         Returns:
             numpy.ndarray: Predicted values of shape (n_samples, 1)
         """
-        # Normalize input data
-        if self.use_standardization and self.X_mean is not None and self.X_std is not None:
-            # Use standardization (z-score normalization)
-            X_norm = (X - self.X_mean) / (self.X_std + 1e-8)
-            print(f"Using standardization: mean={self.X_mean}, std={self.X_std}")
-        elif self.X_min is not None and self.X_max is not None:
-            # Use min-max normalization
+        # Min-max normalize (X_min / X_max from NPZ or scaler_* CSVs)
+        if self.X_min is not None and self.X_max is not None:
             X_norm = (X - self.X_min) / (self.X_max - self.X_min + 1e-8)
             print(f"Using min-max normalization: min={self.X_min}, max={self.X_max}")
         else:
-            # No normalization available, use raw data
             print("Warning: No normalization parameters found, using raw data")
             X_norm = X
         
@@ -392,16 +413,24 @@ def main():
         print("Adding technical indicators...")
         df = add_technical_indicators(df)
         
-        # Determine features to use
-        if args.x_features and args.y_feature:
-            required_columns = args.x_features.split(',')
-            # Validate that y_feature is not in x_features
-            if args.y_feature in required_columns:
-                raise ValueError("Target feature cannot be used as an input feature")
-            X = df[required_columns].values
+        # Determine features to use (prefer CLI, else training feature_info)
+        if args.x_features:
+            required_columns = [c.strip() for c in args.x_features.split(',') if c.strip()]
+        elif getattr(model, 'expected_x_features', None):
+            required_columns = list(model.expected_x_features)
+            print(f"Using features from model feature_info.json: {required_columns}")
         else:
             required_columns = ['open', 'high', 'low', 'close', 'vol']
-            X = df[required_columns].values
+
+        y_feature = args.y_feature or getattr(model, 'expected_y_feature', None)
+
+        drop_columns = list(dict.fromkeys(
+            list(required_columns) + ([y_feature] if y_feature and y_feature in df.columns else [])
+        ))
+
+        print("Dropping incomplete feature rows...")
+        df = drop_incomplete_feature_rows(df, drop_columns)
+        X = df[required_columns].values
         
         # Handle dates/timestamps
         if 'timestamp' in df.columns:
@@ -420,9 +449,9 @@ def main():
             'predicted': predictions.flatten()
         }
         
-        if args.y_feature in df.columns:
-            results_data['actual'] = df[args.y_feature].values.flatten()
-            results_data['error'] = (df[args.y_feature].values.flatten() - predictions).flatten()
+        if y_feature and y_feature in df.columns:
+            results_data['actual'] = df[y_feature].values.flatten()
+            results_data['error'] = (df[y_feature].values.flatten() - predictions).flatten()
         
         results = pd.DataFrame(results_data)
         
@@ -442,8 +471,8 @@ def main():
         
         plt.figure(figsize=(12, 6))
         
-        if args.y_feature in df.columns:
-            plt.plot(dates, df[args.y_feature].values, 'b-', label='Actual', alpha=0.7, linewidth=2)
+        if y_feature and y_feature in df.columns:
+            plt.plot(dates, df[y_feature].values, 'b-', label='Actual', alpha=0.7, linewidth=2)
         plt.plot(dates, predictions, 'r-', label='Predicted', alpha=0.7, linewidth=2)
         
         # Format x-axis for dates
@@ -453,15 +482,16 @@ def main():
         else:
             plt.xlabel('Sample')
         
-        plt.title(f'Actual vs Predicted {args.y_feature.capitalize()}')
+        target_label = y_feature.capitalize() if y_feature else 'Value'
+        plt.title(f'Actual vs Predicted {target_label}')
         plt.ylabel('Price')
         plt.legend()
         plt.grid(True, alpha=0.3)
         
         # Calculate and display error metrics if we have actual values
-        if args.y_feature in df.columns:
-            mse = np.mean((df[args.y_feature].values.flatten() - predictions) ** 2)
-            mae = np.mean(np.abs(df[args.y_feature].values.flatten() - predictions))
+        if y_feature and y_feature in df.columns:
+            mse = np.mean((df[y_feature].values.flatten() - predictions) ** 2)
+            mae = np.mean(np.abs(df[y_feature].values.flatten() - predictions))
             rmse = np.sqrt(mse)
             plt.text(0.02, 0.98, f'MSE: {mse:.6f}\nMAE: {mae:.6f}\nRMSE: {rmse:.6f}',
                      transform=plt.gca().transAxes, va='top',
@@ -482,8 +512,8 @@ def main():
         
         # Create a simpler version for the model directory
         plt.figure(figsize=(10, 6))
-        if args.y_feature in df.columns:
-            plt.plot(df[args.y_feature], label='Actual')
+        if y_feature and y_feature in df.columns:
+            plt.plot(df[y_feature], label='Actual')
         plt.plot(predictions, label='Predicted')
         plt.title('Actual vs Predicted Prices')
         plt.xlabel('Sample')
@@ -497,8 +527,8 @@ def main():
         
         print(f"\nPrediction completed successfully!")
         print(f"Model: {args.model_dir}")
-        print(f"Input features: {args.x_features}")
-        print(f"Target feature: {args.y_feature}")
+        print(f"Input features: {required_columns}")
+        print(f"Target feature: {y_feature}")
         print(f"Predictions: {predictions_file}")
         print(f"Plot: {plot_file}")
         

@@ -121,21 +121,15 @@ class EnhancedModelAnalyzer:
         """Load normalization parameters with error handling."""
         params = {}
         
-        # Feature normalization
-        scaler_mean_file = os.path.join(model_dir, 'scaler_mean.csv')
-        scaler_std_file = os.path.join(model_dir, 'scaler_std.csv')
-        
-        if os.path.exists(scaler_mean_file) and os.path.exists(scaler_std_file):
-            try:
-                params['X_min'] = np.loadtxt(scaler_mean_file, delimiter=',')
-                params['X_range'] = np.loadtxt(scaler_std_file, delimiter=',')
-                params['normalization_loaded'] = True
-            except Exception as e:
-                logger.warning(f"Error loading normalization params: {e}")
-                params['X_min'] = None
-                params['X_range'] = None
-                params['normalization_loaded'] = False
-        else:
+        # Feature normalization (scaler_min/range; legacy scaler_mean/std supported)
+        try:
+            from stock_net import load_feature_scaler_csvs
+            X_min, X_range = load_feature_scaler_csvs(model_dir)
+            params['X_min'] = X_min
+            params['X_range'] = X_range
+            params['normalization_loaded'] = X_min is not None and X_range is not None
+        except Exception as e:
+            logger.warning(f"Error loading normalization params: {e}")
             params['X_min'] = None
             params['X_range'] = None
             params['normalization_loaded'] = False

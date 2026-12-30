@@ -168,6 +168,23 @@ def add_technical_indicators(df):
     
     return df_enhanced
 
+def drop_incomplete_feature_rows(df, columns):
+    """
+    Drop rows with NaN or infinite values in the given feature columns.
+
+    Rolling indicators leave leading NaNs; drop them before any local
+    normalization or plotting that uses those columns. Training itself goes
+    through stock_net.py, which applies the same cleanup.
+    """
+    subset = [c for c in columns if c in df.columns]
+    if not subset:
+        raise ValueError(f"None of the requested columns exist in the dataframe: {columns}")
+
+    cleaned = df.replace([np.inf, -np.inf], np.nan).dropna(subset=subset).reset_index(drop=True)
+    if len(cleaned) == 0:
+        raise ValueError(f"No rows remain after dropping NaN/inf in columns: {subset}")
+    return cleaned
+
 class StockNet:
     """Neural network for stock price prediction."""
     
@@ -418,6 +435,7 @@ class StockPredictionGUI:
         # Initialize training parameters
         self.hidden_size_var = tk.StringVar(value="4")  # Default hidden layer size
         self.learning_rate_var = tk.StringVar(value="0.001")  # Default learning rate
+        self.activation_var = tk.StringVar(value="sigmoid")  # sigmoid (default) or relu
         self.batch_size_var = tk.StringVar(value="32")  # Default batch size
         
         # Gradient descent visualization parameters
@@ -596,18 +614,31 @@ class StockPredictionGUI:
         
         batch_entry = ttk.Entry(training_frame, textvariable=self.batch_size_var, width=10)
         batch_entry.grid(row=5, column=0, sticky="w", pady=(0, 10))
+
+        # Activation
+        activation_label = ttk.Label(training_frame, text="Activation:", style="Bold.TLabel")
+        activation_label.grid(row=6, column=0, sticky="w", pady=(0, 5))
+
+        activation_combo = ttk.Combobox(
+            training_frame,
+            textvariable=self.activation_var,
+            values=["sigmoid", "relu"],
+            state="readonly",
+            width=10,
+        )
+        activation_combo.grid(row=7, column=0, sticky="w", pady=(0, 10))
         
         # Training button
         self.train_button = ttk.Button(training_frame, text="Start Training", command=self.start_training)
-        self.train_button.grid(row=6, column=0, sticky="ew", pady=(10, 0))
+        self.train_button.grid(row=8, column=0, sticky="ew", pady=(10, 0))
         
         # Live plot button
         live_plot_btn = ttk.Button(training_frame, text="Open Live Training Plot (Matplotlib)", command=self.open_live_training_plot)
-        live_plot_btn.grid(row=7, column=0, sticky="ew", pady=(10, 0))
+        live_plot_btn.grid(row=9, column=0, sticky="ew", pady=(10, 0))
         
         # Cache clear button
         self.cache_clear_btn = ttk.Button(training_frame, text="Clear Cache", command=self.clear_cache_only)
-        self.cache_clear_btn.grid(row=8, column=0, sticky="ew", pady=(10, 0))
+        self.cache_clear_btn.grid(row=10, column=0, sticky="ew", pady=(10, 0))
         
         # Model Management Tab
         model_frame = ttk.Frame(self.control_notebook)
@@ -1638,6 +1669,7 @@ For detailed information, use the buttons below.
             hidden_size = int(self.hidden_size_var.get())
             learning_rate = float(self.learning_rate_var.get())
             batch_size = int(self.batch_size_var.get())
+            activation = (self.activation_var.get() or "sigmoid").lower().strip()
             
             # Get features
             if self.features_locked:
@@ -1663,7 +1695,8 @@ For detailed information, use the buttons below.
                 '--y_feature', y_feature,
                 '--hidden_size', str(hidden_size),
                 '--learning_rate', str(learning_rate),
-                '--batch_size', str(batch_size)
+                '--batch_size', str(batch_size),
+                '--activation', activation,
             ]
             
             # Start training process with live output
@@ -1920,9 +1953,12 @@ For detailed information, use the buttons below.
                 losses = np.loadtxt(loss_file, delimiter=',')
                 print(f"Training losses loaded: {len(losses)} epochs")
             
-            # Load normalization parameters
-            self.X_min = np.loadtxt(os.path.join(self.selected_model_path, 'scaler_mean.csv'), delimiter=',')
-            self.X_max = np.loadtxt(os.path.join(self.selected_model_path, 'scaler_std.csv'), delimiter=',') + self.X_min
+            # Load normalization parameters (new or legacy scaler filenames)
+            from stock_net import load_feature_scaler_csvs
+            X_min, X_range = load_feature_scaler_csvs(self.selected_model_path)
+            if X_min is not None and X_range is not None:
+                self.X_min = X_min
+                self.X_max = X_min + X_range
             
         except Exception as e:
             print(f"Error loading model info: {e}")
@@ -4268,15 +4304,16 @@ STOCK PREDICTION GUI - USER MANUAL
 
 OVERVIEW
 --------
-The Stock Prediction GUI is a comprehensive neural network application for stock price prediction with advanced visualization capabilities.
+The Stock Prediction GUI wraps the NumPy StockNet trainer (stock_net.py) for OHLCV CSV
+prediction with matplotlib / Tkinter visualization.
 
 Key Features:
-• Neural network training with real-time visualization
-• 3D gradient descent visualization
-• Live training plots with Plotly integration
-• Comprehensive model management
-• Advanced plot controls and animation
-• Prediction capabilities with multiple data sources
+• Neural network training with live matplotlib loss plots
+• 3D gradient descent visualization (matplotlib)
+• Model management and prediction via predict.py
+• Selectable activation: sigmoid (default) or relu
+• Adam optimizer (not momentum SGD)
+• Technical indicators computed in NumPy / pandas
 
 INTERFACE OVERVIEW
 ------------------
@@ -4300,7 +4337,7 @@ The GUI consists of two main panels:
 USAGE TIPS
 ----------
 1. Start by selecting a data file in the Data Selection tab
-2. Configure training parameters in the Training Parameters tab
+2. Configure training parameters (hidden size, learning rate, batch size, activation)
 3. Click "Start Training" to begin model training
 4. Monitor training progress in the Training Results tab
 5. Use Model Management to make predictions
@@ -4412,59 +4449,7 @@ For more detailed information, use the "Print Full Manual" button.
             print(f"✅ Manual window: Inserted {len(manual_content)} characters of manual content")
         else:
             # Fallback content
-            fallback_content = """
-STOCK PREDICTION GUI - USER MANUAL
-=================================
-
-OVERVIEW
---------
-The Stock Prediction GUI is a comprehensive neural network application for stock price prediction with advanced visualization capabilities.
-
-Key Features:
-• Neural network training with real-time visualization
-• 3D gradient descent visualization
-• Live training plots with Plotly integration
-• Comprehensive model management
-• Advanced plot controls and animation
-• Prediction capabilities with multiple data sources
-
-INTERFACE OVERVIEW
-------------------
-The GUI consists of two main panels:
-
-1. CONTROL PANEL (Left Side)
-   • Data Selection Tab
-   • Training Parameters Tab
-   • Model Management Tab
-   • Plot Controls Tab
-   • Help Tab (?)
-
-2. DISPLAY PANEL (Right Side)
-   • Training Results Tab
-   • Prediction Results Tab
-   • Gradient Descent Tab
-   • 3D Gradient Descent Tab
-   • Saved Plots Tab
-   • Live Training Plot Tab
-
-USAGE TIPS
-----------
-1. Start by selecting a data file in the Data Selection tab
-2. Configure training parameters in the Training Parameters tab
-3. Click "Start Training" to begin model training
-4. Monitor training progress in the Training Results tab
-5. Use Model Management to make predictions
-6. Explore 3D visualizations in the Plot Controls tab
-
-TROUBLESHOOTING
----------------
-• If training fails, check data format and feature selection
-• Clear cache if experiencing display issues
-• Ensure sufficient disk space for model saving
-• Check console output for detailed error messages
-
-For more detailed information, use the "Print Full Manual" button.
-"""
+            fallback_content = self.get_help_content()
             text_widget.insert(tk.END, fallback_content)
             print("✅ Manual window: Inserted fallback manual content")
         
@@ -4494,25 +4479,26 @@ STOCK PREDICTION GUI - COMPREHENSIVE USER MANUAL
 
 OVERVIEW
 --------
-The Stock Prediction GUI is a comprehensive neural network application for stock price prediction with advanced visualization capabilities.
+Tkinter GUI around the NumPy StockNet trainer for OHLCV CSV prediction.
+Plots use matplotlib (no Plotly). Dependencies: numpy, pandas, matplotlib, Pillow.
+System package python3-tk is required for the GUI. There is no scikit-learn dependency.
 
 Key Features:
-• Neural network training with real-time visualization
-• 3D gradient descent visualization
-• Live training plots with Plotly integration
-• Comprehensive model management
-• Advanced plot controls and animation
-• Prediction capabilities with multiple data sources
+• Neural network training with live matplotlib loss plots
+• 3D gradient descent visualization (matplotlib)
+• Model management and prediction via predict.py / stock_net.py
+• Activation: sigmoid (default) or relu
+• Optimizer: Adam
+• Min-max feature scaling (scaler_min.csv / scaler_range.csv)
 
 INSTALLATION
 ------------
 1. Ensure Python 3.8+ is installed
 2. Install required dependencies:
-   pip install tkinter matplotlib numpy pandas scikit-learn plotly
-3. Navigate to the simple directory:
-   cd /path/to/neural_net/simple
-4. Run the GUI:
-   python stock_gui.py
+   pip install -r requirements.txt
+   # Debian/Ubuntu GUI: sudo apt-get install -y python3-tk python3-pil.imagetk
+3. From the repository root:
+   python3 stock_gui.py
 
 INTERFACE OVERVIEW
 ------------------
@@ -4547,9 +4533,9 @@ Features:
 • Output Directory: Choose where to save results
 
 Data File Requirements:
-• CSV format with columns like: open, high, low, close, volume
-• Or generic feature columns: feature_1, feature_2, etc.
-• Minimum 100 rows recommended for training
+• CSV format with columns: open, high, low, close, vol
+• Optional date / timestamp column
+• Minimum ~100 rows recommended for training
 
 Feature Selection:
 • Lock Selected: Permanently select specific features
@@ -4561,38 +4547,41 @@ TRAINING PARAMETERS TAB
 Location: Control Panel → Training Parameters
 
 Model Configuration:
-• Hidden Layer Size: 4-128 neurons (default: 32)
-• Learning Rate: 0.001-0.1 (default: 0.01)
-• Batch Size: 1-512 (default: 32)
+• Hidden Layer Size: default 4 (stock_net.py default)
+• Learning Rate: default 0.001 in the GUI (CLI stock_net default is 0.0001)
+• Batch Size: default 32
+• Activation: sigmoid (default) or relu
+• Optimizer: Adam (fixed in stock_net.py)
+• Epochs: fixed at 1000 in stock_net.py with early stopping (patience 20)
 
 Training Process:
-• Start Training: Begin model training process
-• Live Training Plot: Open real-time training visualization
+• Start Training: launches stock_net.py as a subprocess
+• Live Training Plot: Open real-time matplotlib training visualization
 • Clear Cache: Clear cached data and plots
 
 Training Tips:
 • Start with default parameters for first training
 • Adjust hidden layer size based on data complexity
 • Lower learning rate for more stable training
-• Larger batch sizes for faster training
 
 MODEL MANAGEMENT TAB
 -------------------
 Location: Control Panel → Model Management
 
 Model Operations:
-• Select Model: Choose from trained models in dropdown
+• Select Model: Choose from trained model_* directories
 • Refresh Models: Update the model list
 • Make Prediction: Generate predictions with selected model
 
-Prediction Files:
-• View saved prediction results
-• Refresh prediction files list
-• View detailed prediction results
-
-3D Visualization:
-• Create 3D Visualization: Generate 3D gradient descent plots
-• Requires a trained model with saved weights
+Model directory layout:
+model_YYYYMMDD_HHMMSS/
+├── stock_model.npz
+├── feature_info.json
+├── scaler_min.csv / scaler_range.csv
+├── target_min.csv / target_max.csv
+├── training_losses.csv
+├── weights_history/
+└── plots/
 
 PLOT CONTROLS TAB
 -----------------
@@ -4600,33 +4589,8 @@ Location: Control Panel → Plot Controls
 
 3D Visualization Parameters:
 • View Preset: Default, Top View, Side View, Isometric, Front View, Back View
-• Rotation X: -180° to 180° (default: 0°)
-• Rotation Y: -180° to 180° (default: 0°)
-• Rotation Z: -180° to 180° (default: 0°)
-• Zoom Level: 0.1x to 5.0x (default: 1.0x)
-• Camera Position: Adjust 3D camera view (X, Y, Z coordinates)
-
-Animation Controls:
-• Animation Speed: 0.1x to 5.0x (default: 1.0x)
-• Frame Rate: 1 to 60 FPS (default: 30 FPS)
-• Loop Mode: Loop, Once, Ping-Pong (default: Loop)
-• Playback Direction: Forward, Reverse (default: Forward)
-• Auto-play: Enable/disable automatic animation (default: Disabled)
-• Animation Progress: 0% to 100% (default: 0%)
-
-Animation Buttons:
-• Play: Start/resume animation
-• Pause: Pause animation
-• Stop: Stop and reset animation
-• Reset: Reset to beginning
-
-Visualization Parameters:
-• Color Map: Choose from various matplotlib colormaps
-• Point Size: Adjust size of 3D points
-• Line Width: Adjust width of 3D lines
-• Surface Alpha: Transparency of 3D surfaces
-• Grid Points: Number of points for 3D grid
-• Output Resolution: Width and height for saved images
+• Rotation / zoom / camera knobs for matplotlib 3D views
+• Color maps from matplotlib
 
 DISPLAY PANEL TABS
 ==================
@@ -4635,41 +4599,16 @@ TRAINING RESULTS TAB
 -------------------
 • Real-time training progress display
 • Loss curve visualization
-• Training metrics and statistics
 • Matplotlib toolbar for plot interaction
 
 PREDICTION RESULTS TAB
 ---------------------
 • Display prediction results
 • Actual vs Predicted plots
-• Prediction accuracy metrics
-• Export functionality
 
-GRADIENT DESCENT TAB
--------------------
-• 2D gradient descent visualization
-• Training path visualization
-• Loss surface plots
-• Interactive plot controls
-
-3D GRADIENT DESCENT TAB
-----------------------
-• 3D visualization of gradient descent
-• Interactive 3D controls
-• Animation playback
-• Multiple view presets
-
-SAVED PLOTS TAB
---------------
-• Browse and view saved plots
-• Plot management
-• Export functionality
-
-LIVE TRAINING PLOT TAB
----------------------
-• Real-time training visualization
-• Live loss curve updates
-• Training progress monitoring
+GRADIENT DESCENT / 3D / LIVE PLOT TABS
+--------------------------------------
+• matplotlib-based 2D/3D / live loss visualizations
 
 USAGE WORKFLOW
 ==============
