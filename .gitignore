@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+generated_ohlcv.csv
+sample_stock_data.csv
+enhanced_stock_data.csv
+model_*/
+pred_*/
+pred_out/
+weights_history/

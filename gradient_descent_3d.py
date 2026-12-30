@@ -67,26 +67,24 @@ def load_training_data(model_dir):
     """Load training history and normalization parameters."""
     model_dir = os.path.abspath(model_dir)
     
-    scaler_mean_file = os.path.join(model_dir, "scaler_mean.csv")
-    scaler_std_file = os.path.join(model_dir, "scaler_std.csv")
     target_min_file = os.path.join(model_dir, "target_min.csv")
     target_max_file = os.path.join(model_dir, "target_max.csv")
     feature_info_file = os.path.join(model_dir, "feature_info.json")
     weights_dir = os.path.join(model_dir, "weights_history")
-    
-    if not all(os.path.exists(f) for f in [scaler_mean_file, scaler_std_file, feature_info_file]):
+
+    from stock_net import load_feature_scaler_csvs
+    X_min, X_range = load_feature_scaler_csvs(model_dir)
+    if X_min is None or X_range is None or not os.path.exists(feature_info_file):
         raise FileNotFoundError(f"Normalization parameters not found in {model_dir}")
     
     with open(feature_info_file, 'r') as f:
         feature_info = json.load(f)
     
-    X_mean = np.loadtxt(scaler_mean_file, delimiter=',')
-    X_range = np.loadtxt(scaler_std_file, delimiter=',')
     Y_min = float(np.loadtxt(target_min_file, delimiter=',')) if os.path.exists(target_min_file) else None
     Y_max = float(np.loadtxt(target_max_file, delimiter=',')) if os.path.exists(target_max_file) else None
     
     norm_params = {
-        'X_mean': X_mean.tolist() if X_mean.ndim > 0 else [X_mean.item()],
+        'X_mean': X_min.tolist() if X_min.ndim > 0 else [X_min.item()],  # feature min (legacy key name)
         'X_range': X_range.tolist() if X_range.ndim > 0 else [X_range.item()],
         'Y_min': Y_min,
         'Y_max': Y_max,

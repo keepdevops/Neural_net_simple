@@ -62,15 +62,11 @@ def load_model_info(model_dir):
         info['y_feature'] = ''
         info['input_size'] = 0
     
-    # Normalization parameters (clarified as min and range)
-    scaler_mean_file = os.path.join(model_dir, 'scaler_mean.csv')
-    scaler_std_file = os.path.join(model_dir, 'scaler_std.csv')
-    if os.path.exists(scaler_mean_file) and os.path.exists(scaler_std_file):
-        info['X_min'] = np.loadtxt(scaler_mean_file, delimiter=',')
-        info['X_range'] = np.loadtxt(scaler_std_file, delimiter=',')  # Renamed from X_std to X_range
-    else:
-        info['X_min'] = None
-        info['X_range'] = None
+    # Normalization parameters (scaler_min / scaler_range; legacy mean/std names supported)
+    from stock_net import load_feature_scaler_csvs
+    X_min, X_range = load_feature_scaler_csvs(model_dir)
+    info['X_min'] = X_min
+    info['X_range'] = X_range
     
     # Target normalization
     target_min_file = os.path.join(model_dir, 'target_min.csv')

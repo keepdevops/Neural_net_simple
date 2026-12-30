@@ -2,21 +2,21 @@
 Stock Price Prediction Neural Network
 
 This module implements a neural network for predicting stock prices using historical price and volume data.
-The network uses a two-layer architecture with sigmoid activation functions and implements various
-optimization techniques including momentum, mini-batch training, and early stopping.
+The network uses a two-layer architecture with selectable activations (sigmoid default, ReLU optional)
+and Adam optimization with mini-batch training and early stopping.
 
 Key Features:
 - Two-layer neural network (input -> hidden -> output)
-- Sigmoid activation with numerical stability
-- Momentum-based optimization
+- Sigmoid (default) or ReLU activations with matching backprop derivatives
+- Adam optimizer with adaptive learning rates
 - Mini-batch training
 - Early stopping to prevent overfitting
-- Data normalization
+- Min-max data normalization
 - Model weight saving/loading with timestamps
 - Performance visualization and analysis
 
 Usage:
-    python stock_net.py
+    python stock_net.py --data_file sample_stock_data.csv
 
 The script will:
 1. Load stock data from CSV files
@@ -34,6 +34,42 @@ from datetime import datetime
 import matplotlib.pyplot as plt
 import argparse
 import json
+
+VALID_ACTIVATIONS = ("sigmoid", "relu")
+
+# Clear scaler CSV names (min / max-min). Legacy names kept for older model_* dirs.
+SCALER_MIN_FILE = "scaler_min.csv"
+SCALER_RANGE_FILE = "scaler_range.csv"
+LEGACY_SCALER_MIN_FILE = "scaler_mean.csv"
+LEGACY_SCALER_RANGE_FILE = "scaler_std.csv"
+
+
+def load_feature_scaler_csvs(model_dir):
+    """
+    Load feature min and range CSVs from a model directory.
+
+    Prefers scaler_min.csv / scaler_range.csv; falls back to legacy
+    scaler_mean.csv / scaler_std.csv (which also store min / max-min).
+
+    Returns:
+        tuple: (X_min, X_range) as numpy arrays, or (None, None) if missing
+    """
+    new_min = os.path.join(model_dir, SCALER_MIN_FILE)
+    new_range = os.path.join(model_dir, SCALER_RANGE_FILE)
+    old_min = os.path.join(model_dir, LEGACY_SCALER_MIN_FILE)
+    old_range = os.path.join(model_dir, LEGACY_SCALER_RANGE_FILE)
+
+    if os.path.exists(new_min) and os.path.exists(new_range):
+        return np.loadtxt(new_min, delimiter=","), np.loadtxt(new_range, delimiter=",")
+    if os.path.exists(old_min) and os.path.exists(old_range):
+        return np.loadtxt(old_min, delimiter=","), np.loadtxt(old_range, delimiter=",")
+    return None, None
+
+
+def save_feature_scaler_csvs(model_dir, X_min, X_range):
+    """Save feature min and range under clear filenames."""
+    np.savetxt(os.path.join(model_dir, SCALER_MIN_FILE), X_min, delimiter=",")
+    np.savetxt(os.path.join(model_dir, SCALER_RANGE_FILE), X_range, delimiter=",")
 
 def sigmoid(x):
     """
@@ -210,20 +246,20 @@ class StockNet:
     Neural network for stock price prediction.
     
     Architecture:
-    - Input layer: 5 features (open, high, low, close, volume)
-    - Hidden layer: 16 neurons
+    - Input layer: configurable feature count
+    - Hidden layer: configurable width (default 4)
     - Output layer: 1 neuron (predicted price)
     
     Features:
-    - Xavier/Glorot weight initialization
+    - He / Xavier-style weight initialization
     - Adam optimizer with adaptive learning rates
     - Mini-batch training
     - Early stopping
     - Weight saving/loading
-    - Support for both sigmoid and ReLU activation functions
+    - Selectable sigmoid (default) or ReLU activations
     """
     
-    def __init__(self, input_size, hidden_size=4, output_size=1):
+    def __init__(self, input_size, hidden_size=4, output_size=1, activation="sigmoid"):
         """
         Initialize the neural network with specified architecture.
         
@@ -231,8 +267,14 @@ class StockNet:
             input_size (int): Number of input features
             hidden_size (int): Number of neurons in hidden layer
             output_size (int): Number of output neurons
+            activation (str): 'sigmoid' (default) or 'relu' for both layers
         """
-        # Initialize weights using Xavier/Glorot initialization
+        activation = (activation or "sigmoid").lower().strip()
+        if activation not in VALID_ACTIVATIONS:
+            raise ValueError(f"activation must be one of {VALID_ACTIVATIONS}, got {activation!r}")
+        self.activation = activation
+
+        # Initialize weights using He initialization (works well for ReLU; fine for sigmoid)
         self.W1 = np.random.randn(input_size, hidden_size) * np.sqrt(2.0 / input_size)
         self.b1 = np.zeros((1, hidden_size))
         self.W2 = np.random.randn(hidden_size, output_size) * np.sqrt(2.0 / hidden_size)
@@ -264,6 +306,23 @@ class StockNet:
         self.Y_min = None
         self.Y_max = None
         self.has_target_norm = False
+
+    def _activate(self, z):
+        """Apply the configured activation to pre-activation values."""
+        if self.activation == "relu":
+            return relu(z)
+        return sigmoid(z)
+
+    def _activate_derivative(self, z, a):
+        """
+        Derivative of the configured activation w.r.t. pre-activation z.
+
+        For sigmoid, the post-activation a is used (σ'(z) = a * (1 - a)).
+        For ReLU, the pre-activation z is used (1 if z > 0 else 0).
+        """
+        if self.activation == "relu":
+            return relu_derivative(z)
+        return sigmoid_derivative(a)
 
     def normalize(self, X, Y=None):
         """
@@ -334,7 +393,8 @@ class StockNet:
                  Y_max=self.Y_max,
                  has_target_norm=self.has_target_norm,
                  input_size=self.W1.shape[0],
-                 hidden_size=self.W1.shape[1])
+                 hidden_size=self.W1.shape[1],
+                 activation=self.activation)
 
     @classmethod
     def load_weights(cls, model_dir, prefix="stock_model"):
@@ -352,8 +412,17 @@ class StockNet:
         if not os.path.exists(weights_file):
             raise FileNotFoundError(f"No model weights found in {model_dir}")
             
-        with np.load(weights_file) as data:
-            model = cls(input_size=int(data['input_size']), hidden_size=int(data['hidden_size']))
+        with np.load(weights_file, allow_pickle=True) as data:
+            activation = "sigmoid"
+            if "activation" in data:
+                act = data["activation"]
+                activation = str(act.item() if hasattr(act, "item") else act)
+
+            model = cls(
+                input_size=int(data['input_size']),
+                hidden_size=int(data['hidden_size']),
+                activation=activation,
+            )
             model.W1 = data['W1']
             model.b1 = data['b1']
             model.W2 = data['W2']
@@ -383,9 +452,9 @@ class StockNet:
         """
         # Store intermediate values for backward pass
         self.z1 = np.dot(X, self.W1) + self.b1
-        self.a1 = sigmoid(self.z1)
+        self.a1 = self._activate(self.z1)
         self.z2 = np.dot(self.a1, self.W2) + self.b2
-        self.output = sigmoid(self.z2)
+        self.output = self._activate(self.z2)
         
         return self.output
 
@@ -403,8 +472,12 @@ class StockNet:
         
         # Compute gradients for each layer
         self.error = y - output
-        self.delta2 = np.clip(self.error, -1, 1)  # Output layer error
-        self.delta1 = np.clip(np.dot(self.delta2, self.W2.T) * sigmoid_derivative(self.a1), -1, 1)  # Hidden layer error
+        self.delta2 = np.clip(self.error, -1, 1)  # Output layer error (same simplification as before)
+        self.delta1 = np.clip(
+            np.dot(self.delta2, self.W2.T) * self._activate_derivative(self.z1, self.a1),
+            -1,
+            1,
+        )  # Hidden layer error with matching activation derivative
 
         # Compute gradients
         dW2 = np.dot(self.a1.T, self.delta2) / m
@@ -592,8 +665,8 @@ def normalize_features(X):
     X_max = np.max(X, axis=0)
     # Add small epsilon to prevent division by zero
     X_norm = (X - X_min) / (X_max - X_min + 1e-8)
-    np.savetxt('scaler_mean.csv', X_min, delimiter=',')
-    np.savetxt('scaler_std.csv', X_max - X_min, delimiter=',')
+    np.savetxt(SCALER_MIN_FILE, X_min, delimiter=',')
+    np.savetxt(SCALER_RANGE_FILE, X_max - X_min, delimiter=',')
     return X_norm, X_min, X_max
 
 def train_test_split_manual(X, y, test_size=0.2, random_state=42):
@@ -669,6 +742,9 @@ if __name__ == "__main__":
                        help="Target feature to predict")
     parser.add_argument("--data_file", type=str, required=True,
                        help="Path to the input CSV file")
+    parser.add_argument("--activation", type=str, default="sigmoid",
+                       choices=list(VALID_ACTIVATIONS),
+                       help="Activation for hidden and output layers (default: sigmoid)")
     
     args = parser.parse_args()
     
@@ -740,10 +816,9 @@ if __name__ == "__main__":
     Y_max = np.max(Y)
     Y = (Y - Y_min) / (Y_max - Y_min + 1e-8)
     
-    # Save normalization parameters for inference
+    # Save normalization parameters for inference (clear min / range names)
     print("Saving normalization parameters...")
-    np.savetxt(os.path.join(model_dir, 'scaler_mean.csv'), X_min, delimiter=',')
-    np.savetxt(os.path.join(model_dir, 'scaler_std.csv'), X_max - X_min, delimiter=',')
+    save_feature_scaler_csvs(model_dir, X_min, X_max - X_min)
     np.savetxt(os.path.join(model_dir, 'target_min.csv'), np.array([Y_min]).reshape(1, -1), delimiter=',')
     np.savetxt(os.path.join(model_dir, 'target_max.csv'), np.array([Y_max]).reshape(1, -1), delimiter=',')
     
@@ -751,7 +826,8 @@ if __name__ == "__main__":
     feature_info = {
         'x_features': x_features,
         'y_feature': y_feature,
-        'input_size': len(x_features)
+        'input_size': len(x_features),
+        'activation': args.activation,
     }
     with open(os.path.join(model_dir, 'feature_info.json'), 'w') as f:
         json.dump(feature_info, f)
@@ -764,7 +840,12 @@ if __name__ == "__main__":
     
     # Initialize and train model
     print("\nInitializing and training model...")
-    model = StockNet(input_size=len(x_features), hidden_size=args.hidden_size)
+    print(f"Activation: {args.activation}")
+    model = StockNet(
+        input_size=len(x_features),
+        hidden_size=args.hidden_size,
+        activation=args.activation,
+    )
     # Attach normalization params so they are stored in stock_model.npz
     model.X_min = X_min
     model.X_max = X_max

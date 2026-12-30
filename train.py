@@ -18,10 +18,25 @@ import pandas as pd
 
 # Add the project directory to Python path
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from stock_net import StockNet, add_technical_indicators, drop_incomplete_feature_rows
+from stock_net import (
+    StockNet,
+    VALID_ACTIVATIONS,
+    add_technical_indicators,
+    drop_incomplete_feature_rows,
+    save_feature_scaler_csvs,
+)
 
 
-def train_model(data_file, model_dir, x_features, y_feature, hidden_size=4, learning_rate=0.001, batch_size=32):
+def train_model(
+    data_file,
+    model_dir,
+    x_features,
+    y_feature,
+    hidden_size=4,
+    learning_rate=0.001,
+    batch_size=32,
+    activation="sigmoid",
+):
     """
     Train a neural network model for stock price prediction.
 
@@ -33,10 +48,15 @@ def train_model(data_file, model_dir, x_features, y_feature, hidden_size=4, lear
         hidden_size (int): Size of the hidden layer
         learning_rate (float): Learning rate for weight updates
         batch_size (int): Size of mini-batches for training
+        activation (str): 'sigmoid' (default) or 'relu'
 
     Returns:
         str: Path to the created timestamped model directory
     """
+    activation = (activation or "sigmoid").lower().strip()
+    if activation not in VALID_ACTIVATIONS:
+        raise ValueError(f"activation must be one of {VALID_ACTIVATIONS}, got {activation!r}")
+
     print(f"\nTraining parameters:")
     print(f"Data File: {data_file}")
     print(f"Model parent Dir: {model_dir}")
@@ -45,6 +65,7 @@ def train_model(data_file, model_dir, x_features, y_feature, hidden_size=4, lear
     print(f"Hidden Size: {hidden_size}")
     print(f"Learning Rate: {learning_rate}")
     print(f"Batch Size: {batch_size}")
+    print(f"Activation: {activation}")
 
     if not os.path.exists(data_file):
         raise ValueError(f"Data file not found: {data_file}")
@@ -87,8 +108,7 @@ def train_model(data_file, model_dir, x_features, y_feature, hidden_size=4, lear
     X_norm = (X - X_min) / (X_max - X_min + 1e-8)
     y_norm = (y - y_min) / (y_max - y_min + 1e-8)
 
-    np.savetxt(os.path.join(run_dir, "scaler_mean.csv"), X_min, delimiter=",")
-    np.savetxt(os.path.join(run_dir, "scaler_std.csv"), X_max - X_min, delimiter=",")
+    save_feature_scaler_csvs(run_dir, X_min, X_max - X_min)
     np.savetxt(os.path.join(run_dir, "target_min.csv"), np.array([y_min]).reshape(1, -1), delimiter=",")
     np.savetxt(os.path.join(run_dir, "target_max.csv"), np.array([y_max]).reshape(1, -1), delimiter=",")
 
@@ -96,12 +116,13 @@ def train_model(data_file, model_dir, x_features, y_feature, hidden_size=4, lear
         "x_features": x_features,
         "y_feature": y_feature,
         "input_size": len(x_features),
+        "activation": activation,
     }
     with open(os.path.join(run_dir, "feature_info.json"), "w") as f:
         json.dump(feature_info, f, indent=4)
 
     input_size = len(x_features)
-    net = StockNet(input_size, hidden_size, 1)
+    net = StockNet(input_size, hidden_size, 1, activation=activation)
     net.X_min = X_min
     net.X_max = X_max
     net.Y_min = y_min
@@ -165,6 +186,13 @@ if __name__ == "__main__":
     parser.add_argument("--hidden_size", type=int, default=4, help="Size of hidden layer")
     parser.add_argument("--learning_rate", type=float, default=0.001, help="Learning rate")
     parser.add_argument("--batch_size", type=int, default=32, help="Batch size")
+    parser.add_argument(
+        "--activation",
+        type=str,
+        default="sigmoid",
+        choices=list(VALID_ACTIVATIONS),
+        help="Activation for hidden and output layers (default: sigmoid)",
+    )
 
     args = parser.parse_args()
 
@@ -176,6 +204,7 @@ if __name__ == "__main__":
     print(f"Hidden Size: {args.hidden_size}")
     print(f"Learning Rate: {args.learning_rate}")
     print(f"Batch Size: {args.batch_size}")
+    print(f"Activation: {args.activation}")
 
     x_features = [f.strip() for f in args.x_features.split(",") if f.strip()]
     if not x_features:
@@ -189,4 +218,5 @@ if __name__ == "__main__":
         args.hidden_size,
         args.learning_rate,
         args.batch_size,
+        args.activation,
     )
