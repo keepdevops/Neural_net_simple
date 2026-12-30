@@ -168,6 +168,23 @@ def add_technical_indicators(df):
     
     return df_enhanced
 
+def drop_incomplete_feature_rows(df, columns):
+    """
+    Drop rows with NaN or infinite values in the given feature columns.
+
+    Rolling indicators leave leading NaNs; drop them before any local
+    normalization or plotting that uses those columns. Training itself goes
+    through stock_net.py, which applies the same cleanup.
+    """
+    subset = [c for c in columns if c in df.columns]
+    if not subset:
+        raise ValueError(f"None of the requested columns exist in the dataframe: {columns}")
+
+    cleaned = df.replace([np.inf, -np.inf], np.nan).dropna(subset=subset).reset_index(drop=True)
+    if len(cleaned) == 0:
+        raise ValueError(f"No rows remain after dropping NaN/inf in columns: {subset}")
+    return cleaned
+
 class StockNet:
     """Neural network for stock price prediction."""
     

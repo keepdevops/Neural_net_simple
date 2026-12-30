@@ -19,7 +19,7 @@ Core pieces:
 | `gradient_descent_3d.py` | 3D loss-surface / weight-path visualization from a model’s training artifacts (`--save_png` for non-interactive runs). |
 | `path_utils.py` / `script_launcher.py` | Path resolution helpers used by the GUI and CLI viewers. |
 
-Supporting / experimental files (not required for the main CLI flow): `*_backup.py`, many `test_*.py` scripts, `enhanced_display_panel.py`, `enhanced_model_analysis.py`, `view_results_enhanced.py`, `STOCK_GUI_USER_MANUAL.py`, `QUICK_REFERENCE_CARD.py`, `debug_help_display.py`, `simple_training_test.py`, and `train.py` (see [Status / limitations](#status--limitations)).
+Supporting / experimental files (not required for the main CLI flow): `*_backup.py`, many `test_*.py` scripts, `enhanced_display_panel.py`, `enhanced_model_analysis.py`, `view_results_enhanced.py`, `STOCK_GUI_USER_MANUAL.py`, `QUICK_REFERENCE_CARD.py`, `debug_help_display.py`, `simple_training_test.py`, and `train.py` (alternate CLI that also writes a timestamped `model_*` directory via `save_weights`).
 
 A successful `stock_net.py` run typically creates a directory containing at least:
 
@@ -90,7 +90,22 @@ python3 stock_net.py \
   --batch_size 32
 ```
 
-Creates `model_<timestamp>/`. Epochs are fixed at 1000 in code; early stopping (patience 20) often finishes sooner. Prefer raw OHLCV feature columns for a first run (see limitations on default technical-indicator features).
+Creates `model_<timestamp>/`. Epochs are fixed at 1000 in code; early stopping (patience 20) often finishes sooner. Default `--x_features` include rolling indicators; incomplete leading rows are dropped before normalization.
+
+Default-feature train (no `--x_features` override):
+
+```bash
+python3 stock_net.py --data_file sample_stock_data.csv
+```
+
+Alternate trainer (`train.py`) writes the same timestamped `model_*` layout:
+
+```bash
+python3 train.py \
+  --data_file sample_stock_data.csv \
+  --x_features open,high,low,close,vol,ma_10,rsi,price_change,volatility_10 \
+  --y_feature close
+```
 
 ### 3. Predict
 
@@ -99,10 +114,12 @@ python3 predict.py --help
 
 python3 predict.py sample_stock_data.csv \
   --model_dir model_<timestamp> \
-  --x_features open,high,low,vol \
+  --x_features open,high,low,close,vol,ma_10,rsi,price_change,volatility_10 \
   --y_feature close \
   --output_dir ./pred_out
 ```
+
+If `--x_features` / `--y_feature` are omitted, `predict.py` uses `feature_info.json` from the model directory when present.
 
 ### 4. Inspect results / 3D path
 
@@ -163,8 +180,6 @@ Expected CSV columns for the happy path: at least `open`, `high`, `low`, `close`
 
 Honest notes from reading and running the code:
 
-- **`train.py` is broken.** After training it calls `net.save(...)`, but `StockNet` only implements `save_weights`. Use `stock_net.py` (or the GUI, which calls `stock_net.py`) instead.
-- **Default `--x_features` include technical indicators** (`ma_10`, `rsi`, …). Rolling indicators introduce leading NaNs; a default-feature train run produced **NaN losses** and crashed while plotting the error histogram. Explicit OHLCV features (as in the Usage section) trained cleanly.
 - **`relu` / `relu_derivative` are defined but unused**; the forward pass always uses sigmoid. Class docstrings that mention ReLU or momentum are stale—the optimizer is Adam.
 - **Sample data generator** can explode to unrealistically large prices (geometric random walk); fine for plumbing tests, not for evaluating forecast quality.
 - **Normalization naming is misleading**: `scaler_mean.csv` / `scaler_std.csv` store feature min and (max−min), not mean/std. `predict.py` may fall back from NPZ norms to those CSVs.
@@ -172,6 +187,12 @@ Honest notes from reading and running the code:
 - **GUI help text** still mentions Plotly / scikit-learn; the implementation uses matplotlib and does not import those packages.
 - Large number of **backup and ad-hoc test scripts** in the repo root; treat them as development leftovers unless you need a specific experiment.
 - This is a teaching / demo network, not a production trading system.
+
+## Tests
+
+```bash
+python3 -m pytest test_nan_and_save.py -q
+```
 
 ## License
 

@@ -178,6 +178,33 @@ def add_technical_indicators(df):
     
     return df_enhanced
 
+def drop_incomplete_feature_rows(df, columns):
+    """
+    Drop rows with NaN or infinite values in the given feature columns.
+
+    Rolling indicators (e.g. ma_10, rsi) leave leading NaNs; those rows must be
+    removed before normalization and the train/test split.
+
+    Args:
+        df (pandas.DataFrame): DataFrame that may contain NaN/inf values
+        columns (list): Column names to check
+
+    Returns:
+        pandas.DataFrame: Copy with incomplete rows removed (index reset)
+    """
+    subset = [c for c in columns if c in df.columns]
+    if not subset:
+        raise ValueError(f"None of the requested columns exist in the dataframe: {columns}")
+
+    before = len(df)
+    cleaned = df.replace([np.inf, -np.inf], np.nan).dropna(subset=subset).reset_index(drop=True)
+    dropped = before - len(cleaned)
+    if dropped:
+        print(f"Dropped {dropped} rows with NaN/inf in columns: {subset}")
+    if len(cleaned) == 0:
+        raise ValueError(f"No rows remain after dropping NaN/inf in columns: {subset}")
+    return cleaned
+
 class StockNet:
     """
     Neural network for stock price prediction.
@@ -687,12 +714,21 @@ if __name__ == "__main__":
     required_features = x_features + [y_feature]
     if not all(col in df.columns for col in required_features):
         raise ValueError(f"CSV file must contain columns: {required_features}")
+
+    # Drop leading NaNs from rolling indicators before normalization / split
+    print("Dropping incomplete feature rows...")
+    df = drop_incomplete_feature_rows(df, list(dict.fromkeys(required_features)))
     
     # Prepare features and target
     print("Preparing features and target...")
     X = df[x_features].values
     Y = df[y_feature].values.reshape(-1, 1)
-    dates = pd.to_datetime(df.index) if 'timestamp' in df.columns else pd.date_range(start='2020-01-01', periods=len(df))
+    if 'timestamp' in df.columns:
+        dates = pd.to_datetime(df['timestamp'])
+    elif 'date' in df.columns:
+        dates = pd.to_datetime(df['date'])
+    else:
+        dates = pd.date_range(start='2020-01-01', periods=len(df))
     
     # Normalize data
     print("Normalizing data...")
@@ -729,6 +765,12 @@ if __name__ == "__main__":
     # Initialize and train model
     print("\nInitializing and training model...")
     model = StockNet(input_size=len(x_features), hidden_size=args.hidden_size)
+    # Attach normalization params so they are stored in stock_model.npz
+    model.X_min = X_min
+    model.X_max = X_max
+    model.Y_min = Y_min
+    model.Y_max = Y_max
+    model.has_target_norm = True
     
     # Save training data for visualization
     training_data = pd.DataFrame({

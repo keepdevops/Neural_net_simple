@@ -125,6 +125,25 @@ def add_technical_indicators(df):
     
     return df_enhanced
 
+def drop_incomplete_feature_rows(df, columns):
+    """
+    Drop rows with NaN or infinite values in the given feature columns.
+
+    Rolling indicators leave leading NaNs that must be removed before inference.
+    """
+    subset = [c for c in columns if c in df.columns]
+    if not subset:
+        raise ValueError(f"None of the requested columns exist in the dataframe: {columns}")
+
+    before = len(df)
+    cleaned = df.replace([np.inf, -np.inf], np.nan).dropna(subset=subset).reset_index(drop=True)
+    dropped = before - len(cleaned)
+    if dropped:
+        print(f"Dropped {dropped} rows with NaN/inf in columns: {subset}")
+    if len(cleaned) == 0:
+        raise ValueError(f"No rows remain after dropping NaN/inf in columns: {subset}")
+    return cleaned
+
 class StockPredictor:
     """
     Neural network predictor for stock prices.
@@ -392,16 +411,24 @@ def main():
         print("Adding technical indicators...")
         df = add_technical_indicators(df)
         
-        # Determine features to use
-        if args.x_features and args.y_feature:
-            required_columns = args.x_features.split(',')
-            # Validate that y_feature is not in x_features
-            if args.y_feature in required_columns:
-                raise ValueError("Target feature cannot be used as an input feature")
-            X = df[required_columns].values
+        # Determine features to use (prefer CLI, else training feature_info)
+        if args.x_features:
+            required_columns = [c.strip() for c in args.x_features.split(',') if c.strip()]
+        elif getattr(model, 'expected_x_features', None):
+            required_columns = list(model.expected_x_features)
+            print(f"Using features from model feature_info.json: {required_columns}")
         else:
             required_columns = ['open', 'high', 'low', 'close', 'vol']
-            X = df[required_columns].values
+
+        y_feature = args.y_feature or getattr(model, 'expected_y_feature', None)
+
+        drop_columns = list(dict.fromkeys(
+            list(required_columns) + ([y_feature] if y_feature and y_feature in df.columns else [])
+        ))
+
+        print("Dropping incomplete feature rows...")
+        df = drop_incomplete_feature_rows(df, drop_columns)
+        X = df[required_columns].values
         
         # Handle dates/timestamps
         if 'timestamp' in df.columns:
@@ -420,9 +447,9 @@ def main():
             'predicted': predictions.flatten()
         }
         
-        if args.y_feature in df.columns:
-            results_data['actual'] = df[args.y_feature].values.flatten()
-            results_data['error'] = (df[args.y_feature].values.flatten() - predictions).flatten()
+        if y_feature and y_feature in df.columns:
+            results_data['actual'] = df[y_feature].values.flatten()
+            results_data['error'] = (df[y_feature].values.flatten() - predictions).flatten()
         
         results = pd.DataFrame(results_data)
         
@@ -442,8 +469,8 @@ def main():
         
         plt.figure(figsize=(12, 6))
         
-        if args.y_feature in df.columns:
-            plt.plot(dates, df[args.y_feature].values, 'b-', label='Actual', alpha=0.7, linewidth=2)
+        if y_feature and y_feature in df.columns:
+            plt.plot(dates, df[y_feature].values, 'b-', label='Actual', alpha=0.7, linewidth=2)
         plt.plot(dates, predictions, 'r-', label='Predicted', alpha=0.7, linewidth=2)
         
         # Format x-axis for dates
@@ -453,15 +480,16 @@ def main():
         else:
             plt.xlabel('Sample')
         
-        plt.title(f'Actual vs Predicted {args.y_feature.capitalize()}')
+        target_label = y_feature.capitalize() if y_feature else 'Value'
+        plt.title(f'Actual vs Predicted {target_label}')
         plt.ylabel('Price')
         plt.legend()
         plt.grid(True, alpha=0.3)
         
         # Calculate and display error metrics if we have actual values
-        if args.y_feature in df.columns:
-            mse = np.mean((df[args.y_feature].values.flatten() - predictions) ** 2)
-            mae = np.mean(np.abs(df[args.y_feature].values.flatten() - predictions))
+        if y_feature and y_feature in df.columns:
+            mse = np.mean((df[y_feature].values.flatten() - predictions) ** 2)
+            mae = np.mean(np.abs(df[y_feature].values.flatten() - predictions))
             rmse = np.sqrt(mse)
             plt.text(0.02, 0.98, f'MSE: {mse:.6f}\nMAE: {mae:.6f}\nRMSE: {rmse:.6f}',
                      transform=plt.gca().transAxes, va='top',
@@ -482,8 +510,8 @@ def main():
         
         # Create a simpler version for the model directory
         plt.figure(figsize=(10, 6))
-        if args.y_feature in df.columns:
-            plt.plot(df[args.y_feature], label='Actual')
+        if y_feature and y_feature in df.columns:
+            plt.plot(df[y_feature], label='Actual')
         plt.plot(predictions, label='Predicted')
         plt.title('Actual vs Predicted Prices')
         plt.xlabel('Sample')
@@ -497,8 +525,8 @@ def main():
         
         print(f"\nPrediction completed successfully!")
         print(f"Model: {args.model_dir}")
-        print(f"Input features: {args.x_features}")
-        print(f"Target feature: {args.y_feature}")
+        print(f"Input features: {required_columns}")
+        print(f"Target feature: {y_feature}")
         print(f"Predictions: {predictions_file}")
         print(f"Plot: {plot_file}")
         
